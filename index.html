@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Editor Tía Tere</title>
+  <meta name="theme-color" content="#141012">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Editor">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Editor <span>Tía Tere</span></h1>
+    <label class="btn small ghost" id="changeVideoBtn" hidden>
+      Cambiar video
+      <input type="file" accept="video/*" id="fileInput2" hidden>
+    </label>
+  </header>
+
+  <!-- Pantalla inicial -->
+  <section id="emptyState" class="empty">
+    <p>Elegí un video de tu galería para empezar.</p>
+    <label class="btn big">
+      Elegir video
+      <input type="file" accept="video/*" id="fileInput" hidden>
+    </label>
+    <p class="hint">El video no se sube a ningún lado: todo se procesa en tu celular.</p>
+  </section>
+
+  <!-- Editor -->
+  <main id="editor" hidden>
+    <div class="stage-wrap">
+      <div class="stage" id="stage">
+        <video id="preview" playsinline webkit-playsinline preload="auto"></video>
+        <canvas id="overlay"></canvas>
+        <button class="play" id="playBtn" aria-label="Reproducir">▶</button>
+      </div>
+    </div>
+
+    <div class="scrub">
+      <span id="timeNow">0:00</span>
+      <input type="range" id="scrubber" min="0" max="1000" value="0" step="1">
+      <span id="timeTotal">0:00</span>
+    </div>
+
+    <nav class="tabs">
+      <button data-tab="silencios" class="active">Silencios</button>
+      <button data-tab="cortes">Cortes</button>
+      <button data-tab="titulo">Título</button>
+      <button data-tab="exportar">Exportar</button>
+    </nav>
+
+    <!-- SILENCIOS -->
+    <section class="panel" data-panel="silencios">
+      <div class="field">
+        <label>Qué tan agresivo cortar <output id="sensOut"></output></label>
+        <input type="range" id="sensitivity" min="10" max="60" value="30">
+        <div class="scale"><span>Suave</span><span>Agresivo</span></div>
+      </div>
+      <div class="field">
+        <label>Pausas más largas que <output id="pauseOut"></output></label>
+        <input type="range" id="minPause" min="15" max="150" value="40">
+        <div class="scale"><span>Corta pausas cortas</span><span>Solo las largas</span></div>
+      </div>
+      <button class="btn" id="silenceBtn">Quitar silencios</button>
+      <p class="status" id="silenceStatus"></p>
+      <p class="hint">Si no te gusta el resultado, mové los controles y tocá de nuevo. También podés usar “Deshacer” en la pestaña Cortes.</p>
+    </section>
+
+    <!-- CORTES -->
+    <section class="panel" data-panel="cortes" hidden>
+      <p class="hint">Tocá un pedazo para elegirlo (queda en granate). Para cortar una parte del medio: mové la barra de tiempo hasta donde empieza, tocá “Dividir aquí”, hacé lo mismo donde termina y borrá el pedazo que quedó en el medio.</p>
+      <div class="timeline" id="timeline"></div>
+      <div class="tools">
+        <button class="tool" id="splitBtn">✂︎<span>Dividir aquí</span></button>
+        <button class="tool" id="deleteBtn">🗑<span>Borrar</span></button>
+        <button class="tool" id="leftBtn">◀︎<span>Mover</span></button>
+        <button class="tool" id="rightBtn">▶︎<span>Mover</span></button>
+        <button class="tool" id="undoBtn">↶<span>Deshacer</span></button>
+      </div>
+      <button class="btn ghost small" id="resetBtn">Volver al video original</button>
+    </section>
+
+    <!-- TÍTULO -->
+    <section class="panel" data-panel="titulo" hidden>
+      <div class="field">
+        <label for="titleText">Texto del título</label>
+        <textarea id="titleText" rows="2" placeholder="Escribí tu título (Enter = otra línea)"></textarea>
+      </div>
+      <p class="hint">Tocá una palabra para cambiarle el color: blanco → amarillo → granate.</p>
+      <div class="chips" id="chips"></div>
+      <div class="field">
+        <label>Tamaño <output id="sizeOut"></output></label>
+        <input type="range" id="titleSize" min="50" max="140" value="85">
+      </div>
+      <div class="field">
+        <label>Altura <output id="posOut"></output></label>
+        <input type="range" id="titlePos" min="4" max="40" value="12">
+      </div>
+      <div class="field">
+        <label for="titleDur">Cuánto tiempo se ve</label>
+        <select id="titleDur">
+          <option value="0">Todo el video</option>
+          <option value="3">Primeros 3 segundos</option>
+          <option value="5">Primeros 5 segundos</option>
+          <option value="10">Primeros 10 segundos</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- EXPORTAR -->
+    <section class="panel" data-panel="exportar" hidden>
+      <div class="field">
+        <label for="quality">Calidad</label>
+        <select id="quality">
+          <option value="1080">Alta (1080 × 1920)</option>
+          <option value="720">Liviana (720 × 1280), más rápida</option>
+        </select>
+      </div>
+      <button class="btn" id="exportBtn">Exportar video</button>
+      <div class="progress" id="progressWrap" hidden><div id="progressBar"></div></div>
+      <p class="status" id="exportStatus"></p>
+      <button class="btn ghost small" id="cancelBtn" hidden>Cancelar</button>
+      <div id="resultBox" hidden>
+        <button class="btn" id="shareBtn">Compartir / Guardar</button>
+        <a class="btn ghost small" id="downloadLink" download>Descargar archivo</a>
+      </div>
+      <p class="hint">Exportar tarda más o menos lo mismo que dura el video final. Dejá la app abierta y la pantalla prendida mientras tanto.</p>
+    </section>
+  </main>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

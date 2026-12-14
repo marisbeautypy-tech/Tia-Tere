@@ -1,0 +1,147 @@
+@font-face {
+  font-family: 'Montserrat';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  src: url(../fonts/montserrat-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Montserrat';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  src: url(../fonts/montserrat-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+:root {
+  --bg: #141012;
+  --panel: #1f191c;
+  --line: #3a2f33;
+  --text: #f4ede4;
+  --muted: #a89a90;
+  --granate: #7B1E2B;
+  --granate-hi: #a3283a;
+  --arena: #E8D5B5;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body {
+  font-family: 'Montserrat', -apple-system, system-ui, sans-serif;
+  font-size: 15px;
+  min-height: 100vh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) calc(env(safe-area-inset-bottom) + 16px) env(safe-area-inset-left);
+  -webkit-user-select: none; user-select: none;
+}
+[hidden] { display: none !important; }
+
+.top {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px;
+}
+.top h1 { font-size: 17px; font-weight: 800; margin: 0; letter-spacing: .02em; }
+.top h1 span { color: var(--arena); }
+
+.empty { text-align: center; padding: 18vh 24px 0; }
+.empty p { color: var(--muted); }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; padding: 14px 18px; margin: 6px 0;
+  background: var(--granate); color: #fff; border: 0; border-radius: 14px;
+  font: 700 16px 'Montserrat', sans-serif; cursor: pointer; text-decoration: none;
+}
+.btn:active { background: var(--granate-hi); }
+.btn:disabled { opacity: .45; }
+.btn.big { font-size: 18px; padding: 18px; max-width: 320px; }
+.btn.small { width: auto; padding: 8px 14px; font-size: 13px; border-radius: 10px; }
+.btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--arena); }
+.hint { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.status { font-size: 14px; color: var(--arena); min-height: 1em; }
+
+.stage-wrap { display: flex; justify-content: center; padding: 0 14px; }
+.stage {
+  position: relative; height: min(50vh, 540px); aspect-ratio: 9 / 16;
+  background: #000; border-radius: 12px; overflow: hidden;
+}
+.stage video, .stage canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+}
+.stage video { object-fit: cover; }
+.stage canvas { pointer-events: none; }
+.play {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 64px; height: 64px; border-radius: 50%; border: 0;
+  background: rgba(0,0,0,.45); color: #fff; font-size: 24px; cursor: pointer;
+}
+.stage.playing .play { opacity: 0; }
+
+.scrub { display: flex; align-items: center; gap: 10px; padding: 8px 16px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.scrub input { flex: 1; }
+
+input[type=range] { width: 100%; accent-color: var(--granate-hi); height: 28px; }
+
+.tabs {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  margin: 4px 12px 0; padding: 4px; background: var(--panel); border-radius: 12px;
+}
+.tabs button {
+  background: transparent; border: 0; color: var(--muted); padding: 10px 0;
+  font: 700 13px 'Montserrat', sans-serif; border-radius: 9px;
+}
+.tabs button.active { background: var(--granate); color: #fff; }
+
+.panel { padding: 12px 16px 24px; }
+.field { margin: 10px 0 14px; }
+.field label { display: flex; justify-content: space-between; font-weight: 700; font-size: 13px; margin-bottom: 6px; }
+.field output { color: var(--arena); font-weight: 600; }
+.scale { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+textarea, select {
+  width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px 12px; font: 600 16px 'Montserrat', sans-serif;
+  -webkit-user-select: text; user-select: text;
+}
+select { appearance: none; -webkit-appearance: none; }
+
+/* Línea de tiempo */
+.timeline {
+  display: flex; gap: 4px; overflow-x: auto; padding: 6px 2px 10px;
+  scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch;
+}
+.clip {
+  position: relative; flex: 0 0 auto; height: 74px; border-radius: 8px;
+  background: #2b2226 center / cover no-repeat; border: 2px solid transparent;
+  overflow: hidden; scroll-snap-align: center;
+}
+.clip.selected { border-color: var(--granate-hi); box-shadow: 0 0 0 2px var(--granate); }
+.clip .lbl {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px;
+  background: linear-gradient(transparent, rgba(0,0,0,.75));
+  font-size: 10.5px; font-weight: 700; color: #fff; white-space: nowrap;
+}
+.clip .ph {
+  position: absolute; top: 0; bottom: 0; width: 2px; background: var(--arena);
+}
+.tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 6px 0 12px; }
+.tool {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  background: var(--panel); border: 1px solid var(--line); color: var(--text);
+  border-radius: 12px; padding: 10px 2px; font-size: 20px; cursor: pointer;
+}
+.tool span { font: 700 10.5px 'Montserrat', sans-serif; color: var(--muted); }
+.tool:disabled { opacity: .35; }
+.tool:active { background: var(--granate); }
+
+/* Chips del título */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.chips .br { flex-basis: 100%; height: 0; }
+.chip {
+  padding: 7px 11px; border-radius: 20px; border: 1px solid var(--line);
+  background: #6b6266; font: 900 15px 'Montserrat', sans-serif;
+  -webkit-text-stroke: .6px #000; paint-order: stroke fill;
+}
+
+.progress { height: 10px; background: var(--panel); border-radius: 6px; overflow: hidden; margin: 10px 0; }
+.progress div { height: 100%; width: 0; background: var(--arena); transition: width .2s; }
