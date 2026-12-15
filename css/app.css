@@ -69,7 +69,8 @@ body {
 .stage video, .stage canvas {
   position: absolute; inset: 0; width: 100%; height: 100%;
 }
-.stage video { object-fit: cover; }
+.stage video { object-fit: cover; opacity: 0; }
+.stage video.on { opacity: 1; }
 .stage canvas { pointer-events: none; }
 .play {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -145,3 +146,23 @@ select { appearance: none; -webkit-appearance: none; }
 
 .progress { height: 10px; background: var(--panel); border-radius: 6px; overflow: hidden; margin: 10px 0; }
 .progress div { height: 100%; width: 0; background: var(--arena); transition: width .2s; }
+
+/* 5 pestañas */
+.tabs { grid-template-columns: repeat(5, 1fr); }
+.tabs button { font-size: 11.5px; padding: 10px 0; }
+
+/* Transcripción */
+.words {
+  max-height: 34vh; overflow-y: auto; padding: 10px; margin: 6px 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  line-height: 2.05; font-size: 16px; font-weight: 600;
+}
+.w { padding: 3px 3px; border-radius: 6px; cursor: pointer; }
+.w.sel { background: var(--arena); color: #2a1a1e; }
+.w.del { color: #6f6266; text-decoration: line-through; }
+.w.now { box-shadow: inset 0 -3px 0 var(--granate-hi); }
+.w.edited { color: var(--arena); }
+.w.sel.edited { color: #2a1a1e; }
+.tools.four { grid-template-columns: repeat(4, 1fr); }
+.check { display: flex; align-items: center; gap: 10px; font-weight: 700; margin: 8px 0 12px; }
+.check input { width: 22px; height: 22px; accent-color: var(--granate-hi); }

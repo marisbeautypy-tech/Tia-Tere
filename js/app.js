@@ -1,6 +1,9 @@
-import { COLOR_CYCLE, DEFAULT_TITLE, drawTitle, titleVisible, tokenize } from './title.js';
-import { MAX_DECODE_BYTES, analyzeByDecoding, analyzeByPlaying, cutSilences, findSilences } from './silence.js';
-import { canExport, exportVideo } from './exporter.js';
+import { COLOR_CYCLE, COLORS, DEFAULT_TITLE, drawTitle, titleVisible, tokenize } from './title.js';
+import { cutIntervals, intervalsForWords, silencesFromWords } from './silence.js';
+import { canExportRecorder, canExportWebCodecs, exportRecorder, exportWebCodecs } from './exporter.js';
+import { decodeAudio, parseMp4, toMono16k } from './media.js';
+import { transcribe } from './transcribe.js';
+import { DEFAULT_SUBS, buildCues, drawSubtitles } from './subtitles.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -8,72 +11,81 @@ const $ = (id) => document.getElementById(id);
 let file = null;
 let url = null;
 let duration = 0;
+let media = null;          // índice del archivo (para exportar cuadro por cuadro)
+let audioBuffer = null;    // audio decodificado (se carga cuando hace falta)
+let words = [];            // [{id, text, s, e, edited}] en tiempo del video original
 let clips = [];            // [{id, s, e}] pedazos del video original, en el orden final
 let history = [];          // para Deshacer
-let selectedId = null;
+let selectedId = null;     // pedazo elegido en la línea de tiempo
+let selWords = new Set();  // palabras elegidas en la transcripción
+let selAnchor = null;
 let curIdx = 0;            // pedazo que se está reproduciendo
-let analysis = null;       // volumen del audio (para silencios)
 let silenceBase = null;    // pedazos antes del último "Quitar silencios" (para reintentar)
+let busy = false;          // transcribiendo o exportando
 let nextId = 1;
 const newId = () => nextId++;
 
-const title = loadTitle();
+const title = load('tt-title', DEFAULT_TITLE);
+const subs = load('tt-subs', DEFAULT_SUBS);
 
-function loadTitle() {
-  try {
-    const saved = JSON.parse(localStorage.getItem('tt-title') || 'null');
-    return { ...DEFAULT_TITLE, ...(saved || {}) };
-  } catch (e) {
-    return { ...DEFAULT_TITLE };
-  }
+function load(key, defaults) {
+  try { return { ...defaults, ...(JSON.parse(localStorage.getItem(key) || 'null') || {}) }; }
+  catch (e) { return { ...defaults }; }
 }
-function saveTitle() {
-  localStorage.setItem('tt-title', JSON.stringify(title));
-}
+const saveTitle = () => localStorage.setItem('tt-title', JSON.stringify(title));
+const saveSubs = () => localStorage.setItem('tt-subs', JSON.stringify(subs));
 
 // ---------------- Utilidades ----------------
 const fmt = (t) => {
   t = Math.max(0, t);
-  const m = Math.floor(t / 60);
-  const s = Math.floor(t % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
+  return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 };
 const fmt1 = (t) => (t < 10 ? t.toFixed(1) : Math.round(t)) + ' s';
 const total = () => clips.reduce((a, c) => a + (c.e - c.s), 0);
 const outStart = (idx) => clips.slice(0, idx).reduce((a, c) => a + (c.e - c.s), 0);
+const isKept = (w) => { const m = (w.s + w.e) / 2; return clips.some((c) => m >= c.s && m < c.e); };
 
 function pushHistory() {
-  history.push(JSON.stringify(clips));
+  history.push(JSON.stringify({ clips, words }));
   if (history.length > 60) history.shift();
 }
 
 // ---------------- Cargar video ----------------
-const preview = $('preview');
+// Dos reproductores que se turnan: mientras uno muestra un pedazo, el otro ya
+// espera en el principio del siguiente, así los cortes no se traban en la vista previa.
+let preview = $('preview');
+let standby = $('preview2');
+let standbyFor = null; // inicio (s) del pedazo en el que está esperando el otro reproductor
 const stage = $('stage');
 const overlay = $('overlay');
 
 async function loadFile(f) {
-  if (!f) return;
+  if (!f || busy) return;
   if (url) URL.revokeObjectURL(url);
   file = f;
   url = URL.createObjectURL(f);
-  analysis = null;
-  analyzeFallbackNext = false;
+  media = null;
+  audioBuffer = null;
+  words = [];
+  selWords = new Set();
   silenceBase = null;
   history = [];
-  $('silenceStatus').textContent = '';
-  $('exportStatus').textContent = '';
+  ['silenceStatus', 'exportStatus', 'asrStatus'].forEach((id) => { $(id).textContent = ''; });
   $('resultBox').hidden = true;
+  $('asrStart').hidden = false;
+  $('asrDone').hidden = true;
   thumbs.clear();
 
+  preview.classList.add('on');
+  standby.classList.remove('on');
+  standby.src = url;
+  standby.load();
+  standbyFor = null;
   preview.src = url;
   preview.load();
   await new Promise((resolve) => {
     preview.onloadedmetadata = resolve;
-    preview.onerror = () => {
-      alert('No se pudo abrir este video. Probá con otro.');
-      resolve();
-    };
+    preview.onerror = () => { alert('No se pudo abrir este video. Probá con otro.'); resolve(); };
   });
   duration = preview.duration || 0;
   clips = [{ id: newId(), s: 0, e: duration }];
@@ -84,10 +96,36 @@ async function loadFile(f) {
   $('editor').hidden = false;
   $('changeVideoBtn').hidden = false;
   renderAll();
+
+  parseMp4(f).then((m) => { if (file === f) media = m; })
+    .catch((e) => { console.warn('No se pudo leer el índice del video:', e); });
 }
 
 $('fileInput').addEventListener('change', (e) => loadFile(e.target.files[0]));
 $('fileInput2').addEventListener('change', (e) => loadFile(e.target.files[0]));
+
+async function getAudio() {
+  if (!audioBuffer) audioBuffer = await decodeAudio(file);
+  return audioBuffer;
+}
+
+// ---------------- Título y subtítulos sobre el video ----------------
+let cueCache = { key: '', cues: [] };
+function getCues() {
+  const key = JSON.stringify([clips, words.map((w) => [w.text, w.s, w.e]), subs.maxWords]);
+  if (key !== cueCache.key) cueCache = { key, cues: buildCues(clips, words, subs.maxWords) };
+  return cueCache.cues;
+}
+
+function makeOverlayDrawer() {
+  const t = { ...title, colors: [...title.colors] };
+  const s = { ...subs };
+  const cues = getCues();
+  return (ctx, W, H, outT) => {
+    if (s.enabled && cues.length) drawSubtitles(ctx, W, H, cues, outT, s);
+    if (titleVisible(t, outT)) drawTitle(ctx, W, H, t);
+  };
+}
 
 // ---------------- Vista previa ----------------
 let playing = false;
@@ -111,11 +149,25 @@ function seekOut(t) {
   }
 }
 
+function seekSource(t) {
+  const i = clips.findIndex((c) => t >= c.s && t < c.e);
+  if (i < 0) return;
+  curIdx = i;
+  preview.currentTime = t;
+}
+
 function play() {
   if (!clips.length) return;
-  const c = clips[curIdx] || clips[0];
   if (!clips[curIdx]) curIdx = 0;
+  const c = clips[curIdx];
   if (preview.currentTime < c.s || preview.currentTime >= c.e - 0.03) preview.currentTime = c.s;
+  if (!standby.dataset.unlocked) {
+    // el iPhone sólo deja reproducir después si el primer play() sale de un toque
+    standby.dataset.unlocked = '1';
+    standby.muted = true;
+    standby.play().then(() => { standby.pause(); standby.muted = false; prepareStandby(); }).catch(() => { standby.muted = false; });
+  }
+  prepareStandby();
   preview.play().then(() => {
     playing = true;
     stage.classList.add('playing');
@@ -126,6 +178,7 @@ function play() {
 function pause() {
   playing = false;
   preview.pause();
+  standbyFor = null;
   stage.classList.remove('playing');
   drawOverlay();
 }
@@ -137,7 +190,22 @@ function loop() {
   if (preview.currentTime >= c.e - 0.02 || preview.ended) {
     if (curIdx < clips.length - 1) {
       curIdx++;
-      preview.currentTime = clips[curIdx].s;
+      const n = clips[curIdx];
+      if (Math.abs(n.s - c.e) < 0.05) {
+        // el pedazo siguiente empieza justo donde termina este: seguir de largo
+      } else if (standbyFor === n.s && !standby.seeking && Math.abs(standby.currentTime - n.s) < 0.06) {
+        const old = preview;
+        preview = standby;
+        standby = old;
+        preview.play().catch(() => {});
+        old.pause();
+        preview.classList.add('on');
+        old.classList.remove('on');
+        standbyFor = null;
+      } else {
+        preview.currentTime = n.s;
+      }
+      prepareStandby();
     } else {
       pause();
       curIdx = 0;
@@ -147,17 +215,30 @@ function loop() {
   updateScrub();
   drawOverlay();
   updatePlayhead();
+  markNowWord();
   requestAnimationFrame(loop);
 }
 
+function prepareStandby() {
+  const n = clips[curIdx + 1];
+  if (!n || !standby.dataset.unlocked) { standbyFor = null; return; }
+  if (standbyFor === n.s) return;
+  standbyFor = n.s;
+  standby.pause();
+  standby.currentTime = n.s;
+}
+
 $('playBtn').addEventListener('click', () => (playing ? pause() : play()));
-stage.addEventListener('click', (e) => { if (e.target === preview && playing) pause(); });
+stage.addEventListener('click', (e) => { if (e.target.tagName === 'VIDEO' && playing) pause(); });
 
 $('scrubber').addEventListener('input', (e) => {
   if (playing) pause();
   seekOut((e.target.value / 1000) * total());
 });
-preview.addEventListener('seeked', () => { updateScrub(); drawOverlay(); updatePlayhead(); });
+for (const v of [preview, standby]) {
+  v.addEventListener('seeked', () => { if (v === preview) { updateScrub(); drawOverlay(); updatePlayhead(); markNowWord(); } });
+  v.addEventListener('timeupdate', () => { if (v === preview && !playing) updateTools(); });
+}
 
 function updateScrub() {
   const t = srcTimeToOut();
@@ -174,7 +255,7 @@ function drawOverlay() {
   if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
   const ctx = overlay.getContext('2d');
   ctx.clearRect(0, 0, w, h);
-  if (titleVisible(title, srcTimeToOut())) drawTitle(ctx, w, h, title);
+  makeOverlayDrawer()(ctx, w, h, srcTimeToOut());
 }
 window.addEventListener('resize', drawOverlay);
 
@@ -184,85 +265,221 @@ document.querySelectorAll('.tabs button').forEach((b) => {
     document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
     document.querySelectorAll('.panel').forEach((p) => { p.hidden = p.dataset.panel !== b.dataset.tab; });
     if (b.dataset.tab === 'cortes') renderTimeline();
+    if (b.dataset.tab === 'texto') renderWords();
   });
 });
 
-// ---------------- Silencios ----------------
-const sens = $('sensitivity');
-const minPause = $('minPause');
-function silenceLabels() {
-  $('sensOut').textContent = `${sens.value}%`;
-  $('pauseOut').textContent = `${(minPause.value / 100).toFixed(2)} s`;
-}
-sens.addEventListener('input', silenceLabels);
-minPause.addEventListener('input', silenceLabels);
-silenceLabels();
+// ---------------- Transcripción ----------------
+$('asrModel').value = localStorage.getItem('tt-model') || 'base';
+$('asrModel').addEventListener('change', (e) => localStorage.setItem('tt-model', e.target.value));
 
-// Si la forma rápida falla, el próximo toque analiza reproduciendo el video.
-let analyzeFallbackNext = false;
-
-$('silenceBtn').addEventListener('click', async () => {
-  const btn = $('silenceBtn');
-  const status = $('silenceStatus');
-  if (!file) return;
-  btn.disabled = true;
+async function runTranscription() {
+  if (!file || busy) return;
+  if (playing) pause();
+  busy = true;
+  const status = $('asrStatus');
+  const bar = $('asrProgress');
+  $('transcribeBtn').disabled = true;
+  $('asrProgressWrap').hidden = false;
+  bar.style.width = '0%';
+  const model = $('asrModel').value;
   try {
-    if (!analysis) {
-      if (playing) pause();
-      if (file.size > MAX_DECODE_BYTES || analyzeFallbackNext) {
-        // analyzeByPlaying arranca sin esperar nada, dentro del toque (requisito del iPhone).
-        status.textContent = 'Escuchando el audio…';
-        analysis = await analyzeByPlaying(url, (p) => { status.textContent = `Escuchando el audio… ${Math.round(p * 100)}%`; });
-      } else {
-        status.textContent = 'Analizando el audio…';
-        try {
-          analysis = await analyzeByDecoding(file);
-        } catch (e) {
-          console.error(e);
-          analyzeFallbackNext = true;
-          status.textContent = 'No pude leer el audio de golpe. Tocá “Quitar silencios” otra vez y lo analizo reproduciéndolo (tarda la mitad de lo que dura el video).';
-          return;
+    status.textContent = 'Leyendo el audio…';
+    const buf = await getAudio();
+    const samples = await toMono16k(buf);
+    const result = await transcribe(samples, {
+      model,
+      onStatus: (st) => {
+        if (st.phase === 'download') {
+          bar.style.width = `${Math.round(st.progress * 100)}%`;
+          status.textContent = st.total
+            ? `Descargando el programa de voz (sólo la primera vez)… ${Math.round(st.loaded / 1048576)} de ${Math.round(st.total / 1048576)} MB`
+            : 'Preparando el programa de voz…';
+        } else if (st.phase === 'transcribe') {
+          bar.style.width = `${Math.round(st.progress * 100)}%`;
+          const left = st.progress > 0.05 ? st.elapsed / st.progress - st.elapsed : null;
+          status.textContent = `Escuchando y escribiendo… ${Math.round(st.progress * 100)}%` + (left != null ? ` · faltan ~${fmt(left)}` : '');
         }
-      }
+      },
+    });
+    if (!result.length) {
+      status.textContent = 'No encontré palabras en el video. ¿Tiene sonido?';
+      return;
     }
-    applySilences();
+    pushHistory();
+    words = result;
+    selWords = new Set();
+    status.textContent = '';
+    $('asrStart').hidden = true;
+    $('asrDone').hidden = false;
+    renderWords();
+    renderAll();
   } catch (e) {
     console.error(e);
-    status.textContent = 'Hubo un problema analizando el audio: ' + (e.message || e);
+    status.textContent = 'No se pudo transcribir: ' + (e.message || e);
   } finally {
-    btn.disabled = false;
+    busy = false;
+    $('transcribeBtn').disabled = false;
+    $('asrProgressWrap').hidden = true;
   }
+}
+$('transcribeBtn').addEventListener('click', runTranscription);
+$('retranscribeBtn').addEventListener('click', () => {
+  $('asrStart').hidden = false;
+  $('asrDone').hidden = true;
 });
 
-function applySilences() {
-  if (!analysis) return;
-  const sil = findSilences(analysis, {
-    sensitivity: sens.value / 100,
-    minPause: minPause.value / 100,
+// ---------------- Palabras ----------------
+const wordsBox = $('words');
+let wordEls = new Map();
+let nowWordId = null;
+
+function renderWords() {
+  if ($('asrDone').hidden) return;
+  wordsBox.innerHTML = '';
+  wordEls = new Map();
+  for (const w of words) {
+    const el = document.createElement('span');
+    el.className = 'w';
+    const kept = isKept(w);
+    if (!kept) el.classList.add('del');
+    if (selWords.has(w.id)) el.classList.add('sel');
+    if (w.edited) el.classList.add('edited');
+    el.textContent = w.text || '·';
+    el.addEventListener('click', () => tapWord(w));
+    wordsBox.appendChild(el);
+    wordsBox.appendChild(document.createTextNode(' '));
+    wordEls.set(w.id, el);
+  }
+  nowWordId = null;
+  markNowWord();
+  updateWordTools();
+}
+
+function tapWord(w) {
+  if (!isKept(w)) {
+    $('silenceStatus').textContent = 'Esa palabra ya está borrada del video. Para recuperarla usá Deshacer.';
+    return;
+  }
+  if (selWords.has(w.id)) {
+    selWords.delete(w.id);
+  } else if (selWords.size === 1 && selAnchor != null) {
+    const a = words.findIndex((x) => x.id === selAnchor);
+    const b = words.findIndex((x) => x.id === w.id);
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    for (let i = lo; i <= hi; i++) if (isKept(words[i])) selWords.add(words[i].id);
+  } else {
+    selWords.add(w.id);
+    selAnchor = w.id;
+  }
+  if (selWords.size === 0) selAnchor = null;
+  if (playing) pause();
+  seekSource(w.s);
+  for (const [id, el] of wordEls) el.classList.toggle('sel', selWords.has(id));
+  updateWordTools();
+}
+
+function markNowWord() {
+  if (!wordEls.size) return;
+  const t = preview.currentTime;
+  const w = words.find((x) => t >= x.s && t < x.e + 0.05);
+  const id = w ? w.id : null;
+  if (id === nowWordId) return;
+  if (nowWordId != null) wordEls.get(nowWordId)?.classList.remove('now');
+  nowWordId = id;
+  if (id != null) {
+    const el = wordEls.get(id);
+    el?.classList.add('now');
+    if (playing && el) {
+      const br = wordsBox.getBoundingClientRect(), er = el.getBoundingClientRect();
+      if (er.top < br.top || er.bottom > br.bottom) wordsBox.scrollTop += er.top - br.top - br.height / 2;
+    }
+  }
+}
+
+function updateWordTools() {
+  $('delWordsBtn').disabled = selWords.size === 0;
+  $('editWordBtn').disabled = selWords.size === 0;
+  $('clearSelBtn').disabled = selWords.size === 0;
+  $('undoBtn2').disabled = !history.length;
+}
+
+$('clearSelBtn').addEventListener('click', () => {
+  selWords = new Set();
+  selAnchor = null;
+  renderWords();
+});
+
+$('delWordsBtn').addEventListener('click', () => {
+  if (!selWords.size) return;
+  if (playing) pause();
+  pushHistory(); commitEdit();
+  const ivs = intervalsForWords(words, selWords, duration);
+  const next = cutIntervals(clips, ivs, newId);
+  if (!next.length) { history.pop(); alert('No se puede borrar todo el video.'); return; }
+  clips = next;
+  selWords = new Set();
+  selAnchor = null;
+  selectedId = clips[0].id;
+  curIdx = Math.min(curIdx, clips.length - 1);
+  $('silenceStatus').textContent = `Borré ${ivs.length === 1 ? 'esa parte' : ivs.length + ' partes'}. El video ahora dura ${fmt(total())}.`;
+  renderWords();
+  renderAll();
+});
+
+$('editWordBtn').addEventListener('click', () => {
+  if (!selWords.size) return;
+  const chosen = words.filter((w) => selWords.has(w.id));
+  const current = chosen.map((w) => w.text).filter(Boolean).join(' ');
+  const val = prompt('Corregí el texto (sólo cambia el subtítulo, no el video):', current);
+  if (val == null) return;
+  pushHistory();
+  words = words.map((w) => ({ ...w }));
+  const ids = chosen.map((w) => w.id);
+  ids.forEach((id, i) => {
+    const w = words.find((x) => x.id === id);
+    w.text = i === 0 ? val.trim() : '';
+    w.edited = true;
   });
+  selWords = new Set();
+  selAnchor = null;
+  renderWords();
+  drawOverlay();
+});
+
+// ---------------- Quitar silencios ----------------
+const minPause = $('minPause');
+const pauseLabel = () => { $('pauseOut').textContent = `${(minPause.value / 100).toFixed(2)} s`; };
+minPause.value = localStorage.getItem('tt-minpause') || 35;
+minPause.addEventListener('input', () => { pauseLabel(); localStorage.setItem('tt-minpause', minPause.value); });
+pauseLabel();
+
+$('silenceBtn').addEventListener('click', () => {
+  if (!words.length) return;
+  if (playing) pause();
+  const sil = silencesFromWords(words, duration, { minPause: minPause.value / 100 });
   // Si lo último que hiciste fue quitar silencios, se recalcula desde antes de eso.
-  const base = silenceBase || clips;
   if (!silenceBase) {
     pushHistory();
     silenceBase = clips.map((c) => ({ ...c }));
   }
+  const base = silenceBase;
   const before = base.reduce((a, c) => a + (c.e - c.s), 0);
-  clips = cutSilences(base, sil, newId);
-  if (!clips.length) clips = base.map((c) => ({ ...c, id: newId() }));
+  const next = cutIntervals(base, sil, newId);
+  clips = next.length ? next : base.map((c) => ({ ...c, id: newId() }));
   const removed = before - total();
   selectedId = clips[0]?.id ?? null;
   curIdx = 0;
   if (clips[0]) preview.currentTime = clips[0].s;
   $('silenceStatus').textContent = removed > 0.05
-    ? `Listo: se quitaron ${fmt1(removed)} de silencio. El video ahora dura ${fmt(total())}.`
-    : 'No encontré silencios con esta configuración. Probá moviendo el control hacia “Agresivo”.';
-  renderAll(true);
-}
+    ? `Listo: saqué ${fmt1(removed)} de pausas. El video ahora dura ${fmt(total())}.`
+    : 'No encontré pausas con esta configuración. Probá moviendo el control hacia “Más cortes”.';
+  renderWords();
+  renderAll();
+});
 
 // Cualquier otra edición "fija" el resultado de quitar silencios.
-function commitEdit() {
-  silenceBase = null;
-}
+function commitEdit() { silenceBase = null; }
 
 // ---------------- Cortes (línea de tiempo) ----------------
 const timeline = $('timeline');
@@ -289,7 +506,6 @@ function renderTimeline() {
       curIdx = i;
       preview.currentTime = c.s;
       renderTimeline();
-      updateTools();
     });
     timeline.appendChild(el);
   });
@@ -325,9 +541,7 @@ function updatePlayhead() {
   }
 }
 
-function selectedIndex() {
-  return clips.findIndex((c) => c.id === selectedId);
-}
+const selectedIndex = () => clips.findIndex((c) => c.id === selectedId);
 
 function updateTools() {
   const i = selectedIndex();
@@ -335,6 +549,7 @@ function updateTools() {
   $('leftBtn').disabled = i <= 0;
   $('rightBtn').disabled = i < 0 || i >= clips.length - 1;
   $('undoBtn').disabled = !history.length;
+  $('undoBtn2').disabled = !history.length;
   const c = clips[curIdx];
   const t = preview.currentTime;
   $('splitBtn').disabled = !c || t - c.s < 0.1 || c.e - t < 0.1;
@@ -382,16 +597,24 @@ function move(dir) {
 $('leftBtn').addEventListener('click', () => move(-1));
 $('rightBtn').addEventListener('click', () => move(1));
 
-$('undoBtn').addEventListener('click', () => {
+function undo() {
   if (!history.length) return;
   if (playing) pause();
-  clips = JSON.parse(history.pop());
+  const st = JSON.parse(history.pop());
+  clips = st.clips;
+  words = st.words;
   silenceBase = null;
+  selWords = new Set();
+  selAnchor = null;
   if (!clips.some((c) => c.id === selectedId)) selectedId = clips[0]?.id ?? null;
   curIdx = Math.max(0, clips.findIndex((c) => c.id === selectedId));
   if (clips[curIdx]) preview.currentTime = clips[curIdx].s;
+  $('silenceStatus').textContent = '';
+  renderWords();
   renderAll();
-});
+}
+$('undoBtn').addEventListener('click', undo);
+$('undoBtn2').addEventListener('click', undo);
 
 $('resetBtn').addEventListener('click', () => {
   if (!confirm('¿Volver al video original? Se pierden los cortes (podés usar Deshacer).')) return;
@@ -402,10 +625,10 @@ $('resetBtn').addEventListener('click', () => {
   curIdx = 0;
   preview.currentTime = 0;
   $('silenceStatus').textContent = '';
+  renderWords();
   renderAll();
 });
 
-preview.addEventListener('timeupdate', () => { if (!playing) updateTools(); });
 
 // ---------------- Miniaturas ----------------
 // Saca una foto del medio de cada pedazo con un segundo reproductor oculto.
@@ -413,15 +636,15 @@ const thumbs = (() => {
   const cache = new Map();
   const queue = [];
   let v = null;
-  let busy = false;
+  let working = false;
   let broken = false;
   const key = (s, e) => ((s + e) / 2).toFixed(2);
   const canvas = document.createElement('canvas');
   canvas.width = 72; canvas.height = 128;
 
   async function work() {
-    if (busy || broken) return;
-    busy = true;
+    if (working || broken) return;
+    working = true;
     while (queue.length) {
       const job = queue.shift();
       if (cache.has(job.k)) continue;
@@ -451,10 +674,10 @@ const thumbs = (() => {
         cache.set(job.k, canvas.toDataURL('image/jpeg', 0.6));
         job.done();
       } catch (e) {
-        if (e.message === 'timeout') { broken = true; break; } // este celular no deja; seguimos sin fotos
+        if (e.message === 'timeout') { broken = true; break; }
       }
     }
-    busy = false;
+    working = false;
   }
 
   return {
@@ -475,8 +698,7 @@ const chips = $('chips');
 
 function renderChips() {
   chips.innerHTML = '';
-  const lines = tokenize(title.text);
-  lines.forEach((line, li) => {
+  tokenize(title.text).forEach((line, li) => {
     if (li > 0) {
       const br = document.createElement('div');
       br.className = 'br';
@@ -486,8 +708,7 @@ function renderChips() {
       const chip = document.createElement('button');
       chip.className = 'chip';
       chip.textContent = w.word;
-      const col = title.colors[w.index] || 'white';
-      chip.style.color = { white: '#fff', yellow: '#FFD400', granate: '#7B1E2B' }[col];
+      chip.style.color = COLORS[title.colors[w.index] || 'white'];
       chip.addEventListener('click', () => {
         const cur = COLOR_CYCLE.indexOf(title.colors[w.index] || 'white');
         title.colors[w.index] = COLOR_CYCLE[(cur + 1) % COLOR_CYCLE.length];
@@ -511,20 +732,16 @@ $('titlePos').value = Math.round(title.y * 100);
 $('titleDur').value = String(title.duration);
 
 titleText.addEventListener('input', () => {
-  // Mantener los colores de las palabras que no cambiaron de lugar.
+  // Mantener los colores de las palabras que no cambiaron.
   const oldWords = tokenize(title.text).flat().map((w) => w.word);
   const newWords = tokenize(titleText.value).flat().map((w) => w.word);
   const oldColors = title.colors;
-  const colors = [];
-  newWords.forEach((w, i) => {
-    if (oldWords[i] === w) colors[i] = oldColors[i];
-    else {
-      const j = oldWords.indexOf(w);
-      colors[i] = j >= 0 ? oldColors[j] : oldColors[i];
-    }
+  title.colors = newWords.map((w, i) => {
+    if (oldWords[i] === w) return oldColors[i];
+    const j = oldWords.indexOf(w);
+    return j >= 0 ? oldColors[j] : oldColors[i];
   });
   title.text = titleText.value;
-  title.colors = colors;
   saveTitle();
   renderChips();
   drawOverlay();
@@ -533,19 +750,48 @@ $('titleSize').addEventListener('input', (e) => { title.size = e.target.value / 
 $('titlePos').addEventListener('input', (e) => { title.y = e.target.value / 100; saveTitle(); titleLabels(); drawOverlay(); });
 $('titleDur').addEventListener('change', (e) => { title.duration = Number(e.target.value); saveTitle(); drawOverlay(); });
 
+// ---------------- Estilo de subtítulos ----------------
+function subsLabels() {
+  $('subSizeOut').textContent = `${Math.round(subs.size * 1000)}`;
+  $('subPosOut').textContent = `${Math.round(subs.y * 100)}%`;
+  $('subWordsOut').textContent = String(subs.maxWords);
+}
+$('subsOn').checked = subs.enabled;
+$('subSize').value = Math.round(subs.size * 1000);
+$('subPos').value = Math.round(subs.y * 100);
+$('subWords').value = subs.maxWords;
+$('subsOn').addEventListener('change', (e) => { subs.enabled = e.target.checked; saveSubs(); drawOverlay(); });
+$('subSize').addEventListener('input', (e) => { subs.size = e.target.value / 1000; saveSubs(); subsLabels(); drawOverlay(); });
+$('subPos').addEventListener('input', (e) => { subs.y = e.target.value / 100; saveSubs(); subsLabels(); drawOverlay(); });
+$('subWords').addEventListener('input', (e) => { subs.maxWords = Number(e.target.value); saveSubs(); subsLabels(); drawOverlay(); });
+
 // ---------------- Exportar ----------------
 let abort = null;
 let lastBlob = null;
+let useRecorderNext = false;
+
+function exportDone(blob) {
+  lastBlob = blob;
+  const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+  const link = $('downloadLink');
+  if (link.href) URL.revokeObjectURL(link.href);
+  link.href = URL.createObjectURL(blob);
+  link.download = `video-editado.${ext}`;
+  $('exportStatus').textContent = `¡Listo! (${(blob.size / 1048576).toFixed(1)} MB). Tocá “Compartir / Guardar”.`;
+  $('resultBox').hidden = false;
+}
 
 $('exportBtn').addEventListener('click', () => {
-  if (!clips.length) return;
-  if (!canExport()) {
-    $('exportStatus').textContent = 'Este navegador no puede exportar video. Abrí la app en Safari actualizado.';
+  if (!clips.length || busy) return;
+  const status = $('exportStatus');
+  const webcodecs = media && canExportWebCodecs() && !useRecorderNext;
+  if (!webcodecs && !canExportRecorder()) {
+    status.textContent = 'Este navegador no puede exportar video. Abrí la app en Safari actualizado.';
     return;
   }
   if (playing) pause();
+  busy = true;
   abort = new AbortController();
-  const status = $('exportStatus');
   const bar = $('progressBar');
   $('progressWrap').hidden = false;
   $('cancelBtn').hidden = false;
@@ -557,32 +803,34 @@ $('exportBtn').addEventListener('click', () => {
   let wakeLock = null;
   if (navigator.wakeLock) navigator.wakeLock.request('screen').then((w) => { wakeLock = w; }).catch(() => {});
 
-  // Se llama directo desde el toque (necesario en iPhone).
-  exportVideo({
-    url,
+  const opts = {
+    file, url, media,
     clips: clips.map((c) => ({ s: c.s, e: c.e })),
-    title: { ...title, colors: [...title.colors] },
     height: Number($('quality').value) === 720 ? 1280 : 1920,
+    drawOverlays: makeOverlayDrawer(),
     signal: abort.signal,
     onProgress: (p) => {
       bar.style.width = `${Math.round(p * 100)}%`;
       const el = (Date.now() - started) / 1000;
-      const left = p > 0.03 ? el / p - el : null;
+      const left = p > 0.05 ? el / p - el : null;
       status.textContent = `Exportando… ${Math.round(p * 100)}%` + (left != null ? ` · faltan ~${fmt(left)}` : '');
     },
-  }).then((blob) => {
-    lastBlob = blob;
-    const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
-    const link = $('downloadLink');
-    if (link.href) URL.revokeObjectURL(link.href);
-    link.href = URL.createObjectURL(blob);
-    link.download = `video-editado.${ext}`;
-    status.textContent = `¡Listo! (${(blob.size / 1048576).toFixed(1)} MB). Tocá “Compartir / Guardar”.`;
-    $('resultBox').hidden = false;
-  }).catch((err) => {
+  };
+
+  // El método de respaldo tiene que arrancar dentro del toque (requisito del iPhone).
+  const job = webcodecs
+    ? getAudio().catch(() => null).then((ab) => exportWebCodecs({ ...opts, audioBuffer: ab }))
+    : exportRecorder(opts);
+
+  job.then(exportDone).catch((err) => {
     console.error(err);
-    status.textContent = err.name === 'AbortError' ? 'Exportación cancelada.' : 'No se pudo exportar: ' + (err.message || err);
+    if (err.name === 'AbortError') status.textContent = 'Exportación cancelada.';
+    else if (webcodecs && canExportRecorder()) {
+      useRecorderNext = true;
+      status.textContent = 'No se pudo con el método principal (' + (err.message || err) + '). Tocá “Exportar video” otra vez para usar el método de respaldo.';
+    } else status.textContent = 'No se pudo exportar: ' + (err.message || err);
   }).finally(() => {
+    busy = false;
     $('progressWrap').hidden = true;
     $('cancelBtn').hidden = true;
     $('exportBtn').disabled = false;
@@ -613,5 +861,10 @@ function renderAll() {
 
 renderChips();
 titleLabels();
-// Esperar la letra para que el título se dibuje con Montserrat desde el principio.
-document.fonts.load('900 40px Montserrat').then(() => { renderChips(); drawOverlay(); });
+subsLabels();
+// Esperar la letra para que título y subtítulos se dibujen con Montserrat desde el principio.
+Promise.all([document.fonts.load('900 40px Montserrat'), document.fonts.load('800 40px Montserrat')])
+  .then(() => { renderChips(); drawOverlay(); });
+
+// Para pruebas automáticas.
+window.__tt = { get clips() { return clips; }, get words() { return words; }, get media() { return media; } };

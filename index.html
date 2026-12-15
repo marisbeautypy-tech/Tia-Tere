@@ -37,7 +37,8 @@
   <main id="editor" hidden>
     <div class="stage-wrap">
       <div class="stage" id="stage">
-        <video id="preview" playsinline webkit-playsinline preload="auto"></video>
+        <video id="preview" class="on" playsinline webkit-playsinline preload="auto"></video>
+        <video id="preview2" playsinline webkit-playsinline preload="auto"></video>
         <canvas id="overlay"></canvas>
         <button class="play" id="playBtn" aria-label="Reproducir">▶</button>
       </div>
@@ -50,27 +51,48 @@
     </div>
 
     <nav class="tabs">
-      <button data-tab="silencios" class="active">Silencios</button>
+      <button data-tab="texto" class="active">Texto</button>
       <button data-tab="cortes">Cortes</button>
       <button data-tab="titulo">Título</button>
+      <button data-tab="subs">Subtítulos</button>
       <button data-tab="exportar">Exportar</button>
     </nav>
 
-    <!-- SILENCIOS -->
-    <section class="panel" data-panel="silencios">
-      <div class="field">
-        <label>Qué tan agresivo cortar <output id="sensOut"></output></label>
-        <input type="range" id="sensitivity" min="10" max="60" value="30">
-        <div class="scale"><span>Suave</span><span>Agresivo</span></div>
+    <!-- TEXTO: transcripción, silencios y borrar palabras -->
+    <section class="panel" data-panel="texto">
+      <div id="asrStart">
+        <p class="hint">Primero la app escucha el video y escribe lo que decís. Todo pasa dentro de tu celular. La primera vez descarga el programa de voz y queda guardado.</p>
+        <div class="field">
+          <label for="asrModel">Reconocimiento de voz</label>
+          <select id="asrModel">
+            <option value="base">Rápido (recomendado) · descarga 75 MB</option>
+            <option value="small">Más preciso, más lento · descarga 240 MB</option>
+          </select>
+        </div>
+        <button class="btn" id="transcribeBtn">Transcribir video</button>
+        <div class="progress" id="asrProgressWrap" hidden><div id="asrProgress"></div></div>
+        <p class="status" id="asrStatus"></p>
       </div>
-      <div class="field">
-        <label>Pausas más largas que <output id="pauseOut"></output></label>
-        <input type="range" id="minPause" min="15" max="150" value="40">
-        <div class="scale"><span>Corta pausas cortas</span><span>Solo las largas</span></div>
+
+      <div id="asrDone" hidden>
+        <div class="field">
+          <label>Cortar pausas más largas que <output id="pauseOut"></output></label>
+          <input type="range" id="minPause" min="15" max="120" value="35">
+          <div class="scale"><span>Más cortes</span><span>Menos cortes</span></div>
+        </div>
+        <button class="btn" id="silenceBtn">Quitar silencios</button>
+        <p class="status" id="silenceStatus"></p>
+
+        <p class="hint">Tocá palabras para elegirlas (tocá la primera y la última para elegir una frase entera). Después podés borrarlas del video o corregirlas.</p>
+        <div class="words" id="words"></div>
+        <div class="tools four">
+          <button class="tool" id="delWordsBtn">🗑<span>Borrar</span></button>
+          <button class="tool" id="editWordBtn">✎<span>Corregir</span></button>
+          <button class="tool" id="clearSelBtn">✕<span>Soltar</span></button>
+          <button class="tool" id="undoBtn2">↶<span>Deshacer</span></button>
+        </div>
+        <button class="btn ghost small" id="retranscribeBtn">Transcribir de nuevo</button>
       </div>
-      <button class="btn" id="silenceBtn">Quitar silencios</button>
-      <p class="status" id="silenceStatus"></p>
-      <p class="hint">Si no te gusta el resultado, mové los controles y tocá de nuevo. También podés usar “Deshacer” en la pestaña Cortes.</p>
     </section>
 
     <!-- CORTES -->
@@ -111,6 +133,24 @@
           <option value="5">Primeros 5 segundos</option>
           <option value="10">Primeros 10 segundos</option>
         </select>
+      </div>
+    </section>
+
+    <!-- SUBTÍTULOS -->
+    <section class="panel" data-panel="subs" hidden>
+      <p class="hint" id="subsHint">Los subtítulos salen de la transcripción (pestaña Texto). Lo que corrijas ahí se corrige acá.</p>
+      <label class="check"><input type="checkbox" id="subsOn" checked> Mostrar subtítulos</label>
+      <div class="field">
+        <label>Tamaño <output id="subSizeOut"></output></label>
+        <input type="range" id="subSize" min="45" max="100" value="68">
+      </div>
+      <div class="field">
+        <label>Altura <output id="subPosOut"></output></label>
+        <input type="range" id="subPos" min="45" max="85" value="70">
+      </div>
+      <div class="field">
+        <label>Palabras por vez <output id="subWordsOut"></output></label>
+        <input type="range" id="subWords" min="1" max="6" value="4">
       </div>
     </section>
 
